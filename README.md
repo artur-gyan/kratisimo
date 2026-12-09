@@ -9,9 +9,9 @@ The interface is in Greek, because it was built for Greek salons. [Ελληνι�
 
 ## Demo
 
-**▶ [Watch the 90-second demo](docs/demo.mp4)**
+[![Demo: a double booking is rejected, then an appointment is moved with drag and drop](docs/demo-preview.gif)](https://artur-gyan.github.io/kratisimo/)
 
-![Admin day view: every stylist's schedule side by side](docs/screenshots/07-admin-day-view.png)
+**▶ [Watch the full 90-second demo](https://artur-gyan.github.io/kratisimo/)**
 
 ---
 
@@ -89,6 +89,8 @@ Confirmation, cancellation and completion emails are sent by an `@Async` listene
 | ![Double booking rejected](docs/screenshots/09-double-booking-rejected.png) | ![Reschedule conflict](docs/screenshots/10-reschedule-conflict.png) |
 
 ### Staff and scheduling
+
+![Day view: every stylist's schedule side by side](docs/screenshots/07-admin-day-view.png)
 
 | Week view per stylist | Time off blocks the calendar |
 |---|---|
