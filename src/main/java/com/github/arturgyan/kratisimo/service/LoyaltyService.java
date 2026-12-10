@@ -23,19 +23,19 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * ΜΟΝΑΔΙΚΗ πηγή αλήθειας για την επιβράβευση — μοντέλο ledger (D173).
+ * The SINGLE source of truth for loyalty rewards: a ledger model (D173).
  *
- * ΑΠΟΘΗΚΕΥΟΝΤΑΙ (γεγονότα — γράφονται μία φορά, δεν ξαναϋπολογίζονται):
- *   - σφραγίδα   : appointments.loyalty_stamp      → στο «Ολοκληρώθηκε», αν το πρόγραμμα είναι ενεργό
- *   - δώρο       : γραμμή στο loyalty_rewards      → με το % και το N της στιγμής
- *   - εξαργύρωση : appointments.loyalty_reward_id  → στην κράτηση
+ * STORED (facts: written once, never recalculated):
+ *   - stamp      : appointments.loyalty_stamp      -> on "Completed", if the program is active
+ *   - reward     : a row in loyalty_rewards        -> with the % and N at that moment
+ *   - redemption : appointments.loyalty_reward_id  -> at booking time
  *
- * ΠΡΟΚΥΠΤΟΥΝ (δεν αποθηκεύονται):
- *   - πρόοδος  = σφραγίδες − Σ visits_required των δώρων
- *   - ελεύθερο = δώρο χωρίς μη ακυρωμένο ραντεβού → η ακύρωση το επιστρέφει με ΜΗΔΕΝ κώδικα
+ * DERIVED (not stored):
+ *   - progress = stamps - sum of the rewards' visits_required
+ *   - free     = a reward with no non-cancelled appointment -> cancelling gives it back with ZERO code
  *
- * Κάθε ΕΓΓΡΑΦΗ στο ledger ενός πελάτη περνά από lockLedgerOf (D176).
- * Οι αναγνώσεις δεν κλειδώνουν τίποτα.
+ * Every WRITE to a customer's ledger goes through lockLedgerOf (D176).
+ * Reads don't lock anything.
  */
 @Service
 public class LoyaltyService {
@@ -57,31 +57,31 @@ public class LoyaltyService {
         this.settingsProvider = settingsProvider;
     }
 
-    // ═══════════════════════════════ ΑΝΑΓΝΩΣΗ ═══════════════════════════════
+    // ═══════════════════════════════ READ ═══════════════════════════════
 
-    /** Ένας πελάτης ("Τα ραντεβού μου", «Νέο ραντεβού» του admin). */
+    /** One customer ("My appointments", the admin's "New appointment"). */
     @Transactional(readOnly = true)
     public LoyaltyResponse getStatus(Long customerId) {
         return getStatuses(List.of(customerId)).get(customerId);
     }
 
     /**
-     * Πολλοί πελάτες με ΣΤΑΘΕΡΟ πλήθος queries (3), όσοι κι αν είναι (D128).
-     * Κλειδί: customerId. Πελάτης χωρίς τίποτα → 0 σφραγίδες, 0 δώρα.
+     * Many customers with a FIXED number of queries (3), no matter how many (D128).
+     * Key: customerId. A customer with nothing -> 0 stamps, 0 rewards.
      */
     @Transactional(readOnly = true)
     public Map<Long, LoyaltyResponse> getStatuses(List<Long> customerIds) {
         if (customerIds.isEmpty()) {
-            return Map.of();   // guard: μη τρέξεις IN () με άδεια λίστα
+            return Map.of();   // guard: don't run IN () with an empty list
         }
 
-        BusinessSettings rule = settingsProvider.get();   // ΜΙΑ φορά (D69)
+        BusinessSettings rule = settingsProvider.get();   // ONCE (D69)
 
         Map<Long, Long> stamps = stampsOf(customerIds);
         Map<Long, Long> consumed = consumedOf(customerIds);
 
-        // groupingBy κρατά τη σειρά του query → σε κάθε λίστα, το 1ο = το παλαιότερο.
-        // r.getCustomer() είναι lazy proxy· το getId() ΔΕΝ τον φορτώνει (το id το ξέρει ήδη).
+        // groupingBy keeps the query order -> in each list, the 1st is the oldest.
+        // r.getCustomer() is a lazy proxy; getId() does NOT load it (it already knows the id).
         Map<Long, List<LoyaltyReward>> free = rewardRepository
                 .findFreeOldestFirst(customerIds, CANCELLED).stream()
                 .collect(Collectors.groupingBy(r -> r.getCustomer().getId()));
@@ -97,15 +97,15 @@ public class LoyaltyService {
                                 rule)));
     }
 
-    // ═══════════════════════ ΕΓΓΡΑΦΗ 1: «Ολοκληρώθηκε» ═══════════════════════
+    // ═══════════════════════ WRITE 1: "Completed" ═══════════════════════
 
     /**
-     * Καλείται από τον AdminAppointmentService ΜΕΤΑ το setStatus(COMPLETED)
-     * (το CHECK του V8 δέχεται σφραγίδα ΜΟΝΟ σε COMPLETED).
+     * Called by AdminAppointmentService AFTER setStatus(COMPLETED)
+     * (the CHECK in V8 accepts a stamp ONLY on COMPLETED).
      *
-     * Walk-in → τίποτα (χωρίς λογαριασμό = εκτός προγράμματος, D139).
-     * Ανενεργό πρόγραμμα → τίποτα (κανόνας 7). Η σφραγίδα ΔΕΝ δίνεται ποτέ αργότερα:
-     * είναι γεγονός της στιγμής, όχι κάτι που υπολογίζεται εκ των υστέρων.
+     * Walk-in -> nothing (no account = not in the program, D139).
+     * Inactive program -> nothing (rule 7). The stamp is NEVER given later:
+     * it's a fact of that moment, not something calculated afterwards.
      */
     @Transactional
     public void recordCompletion(Appointment appointment) {
@@ -123,19 +123,19 @@ public class LoyaltyService {
         settle(customer, rule);
     }
 
-    // ═══════════════════════════ ΕΓΓΡΑΦΗ 2: κράτηση ═══════════════════════════
+    // ═══════════════════════════ WRITE 2: booking ═══════════════════════════
 
     /**
-     * Γεμίζει ΟΛΑ τα πεδία τιμής του ραντεβού: δώρο, %, ποσό έκπτωσης, τελική τιμή.
-     * ΕΝΑ σημείο για book() ΚΑΙ adminBook() — ο κανόνας τιμολόγησης δεν διπλασιάζεται.
+     * Fills ALL the price fields of the appointment: reward, %, discount amount, final price.
+     * ONE place for book() AND adminBook(), so the pricing rule is never duplicated.
      *
-     * Προϋπόθεση: appointment.customer ΗΔΗ ορισμένος (null = walk-in).
+     * Precondition: appointment.customer is ALREADY set (null = walk-in).
      *
-     * Lock ΠΡΙΝ το «ποιο δώρο είναι ελεύθερο;»: δεύτερη ταυτόχρονη κράτηση του ίδιου
-     * πελάτη περιμένει, και μετά το commit της πρώτης βλέπει το δώρο ΔΕΜΕΝΟ
-     * → παίρνει το επόμενο ή 0%. Ο partial unique index μένει δίχτυ (D45).
+     * Lock BEFORE asking "which reward is free?": a second booking by the same customer
+     * at the same time waits, and after the first one commits it sees the reward as TAKEN
+     * -> it gets the next one or 0%. The partial unique index stays as a safety net (D45).
      *
-     * Η έκπτωση μπαίνει ΜΟΝΟ σε αυτό το νέο ραντεβού — τα ήδη κλεισμένα δεν αλλάζουν (κανόνας 8).
+     * The discount applies ONLY to this new appointment; existing bookings don't change (rule 8).
      */
     @Transactional
     public void applyLoyaltyPricing(Appointment appointment, BigDecimal subtotal) {
@@ -150,7 +150,7 @@ public class LoyaltyService {
                     .orElse(null);
         }
 
-        // Το % του ΔΩΡΟΥ, όχι του τρέχοντος κανόνα (κανόνας 6).
+        // The REWARD's %, not the current rule's (rule 6).
         int percent = (reward != null) ? reward.getDiscountPercent() : 0;
         BigDecimal discountAmount = discountAmount(subtotal, percent);
 
@@ -158,30 +158,30 @@ public class LoyaltyService {
         appointment.setDiscountPercent(percent);             // snapshot (D6)
         appointment.setDiscountAmount(discountAmount);
         appointment.setTotalPrice(subtotal.subtract(discountAmount));
-        // Invariant: totalPrice + discountAmount = subtotal = Σ priceSnapshot.
+        // Invariant: totalPrice + discountAmount = subtotal = sum of priceSnapshot.
     }
 
-    // ═══════════════════ ΕΓΓΡΑΦΗ 3: αλλαγή ρυθμίσεων (D175) ═══════════════════
+    // ═══════════════════ WRITE 3: settings change (D175) ═══════════════════
 
     /**
-     * Μετά την αποθήκευση ρυθμίσεων: όποιος φτάνει ΠΛΕΟΝ τον στόχο (π.χ. το N μειώθηκε)
-     * κερδίζει τα δώρα του ΑΜΕΣΩΣ, με τον κανόνα που μόλις αποθηκεύτηκε.
+     * After saving the settings: anyone who NOW reaches the goal (e.g. N was lowered)
+     * gets their rewards IMMEDIATELY, with the rule that was just saved.
      *
-     * Καλείται μέσα στο transaction του SettingsService: το settingsProvider.get()
-     * κάνει findById στο ίδιο EntityManager → επιστρέφει το ΙΔΙΟ managed αντικείμενο
-     * (first-level cache), με τις ΝΕΕΣ τιμές, ακόμα και πριν το flush.
+     * Called inside SettingsService's transaction: settingsProvider.get()
+     * does findById on the same EntityManager -> it returns the SAME managed object
+     * (first-level cache), with the NEW values, even before the flush.
      *
-     * Δύο φάσεις:
-     *   1) χωρίς lock, 2 batch queries → ποιοι ΙΣΩΣ φτάνουν τον στόχο (συνήθως κανείς)
-     *   2) μόνο γι' αυτούς: settle() = lock + ΞΑΝΑμέτρημα + δημιουργία
-     * Το ξαναμέτρημα υπό lock είναι αυτό που μετράει· η φάση 1 απλώς αποφεύγει να
-     * κλειδώσει όλους τους πελάτες σε κάθε αποθήκευση.
+     * Two phases:
+     *   1) no lock, 2 batch queries -> who MIGHT reach the goal (usually nobody)
+     *   2) only for them: settle() = lock + count AGAIN + create
+     * The recount under the lock is what matters; phase 1 only avoids
+     * locking every customer on every save.
      */
     @Transactional
     public void settleAll() {
         BusinessSettings rule = settingsProvider.get();
         if (!rule.isLoyaltyEnabled()) {
-            return;   // ανενεργό: τα δώρα θα γεννηθούν στην επανενεργοποίηση (ίδιο endpoint)
+            return;   // inactive: rewards will be created when it's re-enabled (same endpoint)
         }
 
         Map<Long, Long> stamps = appointmentRepository.countStampsForAllCustomers().stream()
@@ -198,23 +198,23 @@ public class LoyaltyService {
         stamps.forEach((customerId, stampCount) -> {
             long progress = stampCount - consumed.getOrDefault(customerId, 0L);
             if (progress >= n) {
-                // getReferenceById: proxy χωρίς SELECT — αρκεί για το FK του δώρου.
+                // getReferenceById: a proxy with no SELECT, enough for the reward's FK.
                 settle(userRepository.getReferenceById(customerId), rule);
             }
         });
     }
 
-    // ═════════════════════════════ ΕΣΩΤΕΡΙΚΑ ═════════════════════════════
+    // ═════════════════════════════ INTERNAL ═════════════════════════════
 
     /**
-     * Ο ΜΟΝΟΣ τόπος όπου γεννιούνται δώρα. Κοινός για ολοκλήρωση και ρυθμίσεις (D175).
+     * The ONLY place where rewards are created. Shared by completion and settings (D175).
      *
-     * lock → μέτρηση → όσο πρόοδος ≥ N: νέο δώρο με τον τρέχοντα κανόνα.
-     * Οι μετρήσεις γίνονται ΜΕΤΑ το lock: αν άλλη συναλλαγή έφτιαξε δώρο για τον ίδιο
-     * πελάτη, την περιμέναμε, και το COUNT/SUM (READ COMMITTED) βλέπει ήδη το commit της.
+     * lock -> count -> while progress >= N: new reward with the current rule.
+     * The counts run AFTER the lock: if another transaction created a reward for the same
+     * customer, we waited for it, and COUNT/SUM (READ COMMITTED) already sees its commit.
      *
-     * while, όχι if: μείωση N 7→3 με πρόοδο 6 = ΔΥΟ δώρα, πρόοδος 0/3
-     * (κανόνας 6: οι σφραγίδες δεν χάνονται, απλώς γεμίζουν μικρότερες κάρτες).
+     * while, not if: lowering N from 7 to 3 with progress 6 = TWO rewards, progress 0/3
+     * (rule 6: stamps are never lost, they just fill smaller cards).
      */
     private void settle(User customer, BusinessSettings rule) {
         Long id = customer.getId();
@@ -246,7 +246,7 @@ public class LoyaltyService {
     }
 
     /**
-     * Ο κανόνας εμφάνισης — ΚΑΘΑΡΗ συνάρτηση (αριθμοί/λίστα μέσα, DTO έξω).
+     * The display rule: a PURE function (numbers/list in, DTO out).
      */
     private static LoyaltyResponse compute(long stamps, long consumed,
                                            List<LoyaltyReward> freeOldestFirst,
@@ -254,12 +254,12 @@ public class LoyaltyService {
         int n = rule.getLoyaltyVisitsRequired();
         boolean enabled = rule.isLoyaltyEnabled();
 
-        // Ενεργό: το settle κρατά πάντα την πρόοδο < N.
-        // Ανενεργό + μειωμένο N: μπορεί ≥ N → δείχνουμε «γεμάτη κάρτα» (N/N)·
-        // τα δώρα γεννιούνται στην επανενεργοποίηση (settleAll).
+        // Active: settle always keeps progress < N.
+        // Inactive + lowered N: it can be >= N -> we show a "full card" (N/N);
+        // the rewards are created when it's re-enabled (settleAll).
         int progress = (int) Math.min(stamps - consumed, n);
 
-        long available = enabled ? freeOldestFirst.size() : 0;   // κανόνας 7: παγωμένα
+        long available = enabled ? freeOldestFirst.size() : 0;   // rule 7: frozen
         int nextRewardPercent = (available > 0)
                 ? freeOldestFirst.get(0).getDiscountPercent()
                 : 0;
@@ -275,9 +275,9 @@ public class LoyaltyService {
     }
 
     /**
-     * subtotal × percent / 100, σε 2 δεκαδικά, HALF_UP (D29: BigDecimal, ποτέ double).
-     * Χωρίς scale + RoundingMode, μια διαίρεση με άπειρα δεκαδικά πετάει ArithmeticException.
-     * private πλέον: μόνο το applyLoyaltyPricing τιμολογεί.
+     * subtotal x percent / 100, with 2 decimals, HALF_UP (D29: BigDecimal, never double).
+     * Without scale + RoundingMode, a division with infinite decimals throws ArithmeticException.
+     * Now private: only applyLoyaltyPricing does pricing.
      */
     private static BigDecimal discountAmount(BigDecimal subtotal, int percent) {
         return subtotal
