@@ -80,7 +80,7 @@ public class BookingService {
                 throw new IllegalArgumentException("Employee is not available");
             }
 
-            // Ο πελάτης δεν μπορεί να κλείσει ραντεβού με τον εαυτό του.
+            // A customer cannot book an appointment with themselves.
             if (employee.getUser().getId().equals(customerId)) {
                 throw new IllegalArgumentException(
                         "You cannot book an appointment with yourself");
@@ -120,7 +120,7 @@ public class BookingService {
             Instant dayEnd = dayStart.plus(1, ChronoUnit.DAYS);
 
             for (EmployeeProfile candidate : candidates) {
-                // Ο πελάτης δεν μπορεί να είναι ο ίδιος ο υπάλληλος (self-booking).
+                // The customer cannot be the employee themselves (self-booking).
                 if (candidate.getUser().getId().equals(customerId)) {
                     continue;
                 }
@@ -165,7 +165,7 @@ public class BookingService {
             throw new SlotUnavailableException("This time slot is no longer available");
         }
 
-        // subtotal = τιμή καταλόγου = Σ priceSnapshot των items.
+        // subtotal = list price = sum of the items' priceSnapshot.
         BigDecimal subtotal = services.stream()
                 .map(ServiceOffering::getPrice)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -173,7 +173,7 @@ public class BookingService {
         Appointment appointment = new Appointment();
         User customer = userRepository.findById(customerId)
                 .orElseThrow(() -> new IllegalStateException("Customer not found"));
-        appointment.setCustomer(customer);   // ΠΡΙΝ το applyLoyaltyPricing (το χρειάζεται)
+        appointment.setCustomer(customer);   // BEFORE applyLoyaltyPricing (it needs it)
 
         appointment.setEmployee(employee);
         appointment.setStartsAt(startsAt);
@@ -181,8 +181,8 @@ public class BookingService {
         appointment.setStatus(AppointmentStatus.CONFIRMED);
         appointment.setTotalDurationMinutes(effectiveDuration);
 
-        // ── ΑΛΛΑΓΗ (D173): δώρο + % + ποσό έκπτωσης + τελική τιμή, σε ΕΝΑ σημείο ──
-        // Ο κανόνας τιμολόγησης ζει στον LoyaltyService — ίδια κλήση και στο adminBook().
+        // ── CHANGE (D173): gift + % + discount amount + final price, in ONE place ──
+        // The pricing rule lives in LoyaltyService; adminBook() makes the same call.
         loyaltyService.applyLoyaltyPricing(appointment, subtotal);
 
         int sortOrder = 0;
@@ -209,7 +209,7 @@ public class BookingService {
                 employeeName,
                 saved.getStartsAt(),
                 serviceNames,
-                saved.getTotalPrice()   // ήδη μετά την έκπτωση → το email δείχνει τη σωστή τιμή
+                saved.getTotalPrice()   // already after the discount -> the email shows the correct price
         );
         eventPublisher.publishEvent(event);
 
@@ -353,9 +353,9 @@ public class BookingService {
         appointment.setStatus(AppointmentStatus.CONFIRMED);
         appointment.setTotalDurationMinutes(effectiveDuration);
 
-        // ── ΑΛΛΑΓΗ (D173): ίδια κλήση με το book(). Walk-in (customer == null) → 0%
-        // (χωρίς λογαριασμό, εκτός προγράμματος — D139). Εγγεγραμμένος → ό,τι θα έπαιρνε
-        // και μόνος του: ο admin κλείνει ΕΚ ΜΕΡΟΥΣ του.
+        // ── CHANGE (D173): same call as book(). Walk-in (customer == null) -> 0%
+        // (no account, not in the program, D139). Registered customer -> the same as they would get
+        // on their own: the admin books ON THEIR BEHALF.
         loyaltyService.applyLoyaltyPricing(appointment, subtotal);
 
         int sortOrder = 0;
