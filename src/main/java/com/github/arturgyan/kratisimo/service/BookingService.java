@@ -80,8 +80,8 @@ public class BookingService {
                 throw new IllegalArgumentException("Employee is not available");
             }
 
-            // An employee can also have a customer account and book for themselves.
-            // Block booking with yourself: it would put a fake appointment in your own calendar.
+            // An employee can also be a customer (for example, a barber who books a haircut).
+            // But they cannot book with themselves as the employee: they can't serve themselves.
             if (employee.getUser().getId().equals(customerId)) {
                 throw new IllegalArgumentException(
                         "You cannot book an appointment with yourself");
