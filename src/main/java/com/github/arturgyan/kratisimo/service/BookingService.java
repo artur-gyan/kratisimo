@@ -80,7 +80,8 @@ public class BookingService {
                 throw new IllegalArgumentException("Employee is not available");
             }
 
-            // A customer cannot book an appointment with themselves.
+            // An employee can also be a customer (for example, a barber who books a haircut).
+            // But they cannot book with themselves as the employee: they can't serve themselves.
             if (employee.getUser().getId().equals(customerId)) {
                 throw new IllegalArgumentException(
                         "You cannot book an appointment with yourself");
@@ -120,7 +121,8 @@ public class BookingService {
             Instant dayEnd = dayStart.plus(1, ChronoUnit.DAYS);
 
             for (EmployeeProfile candidate : candidates) {
-                // The customer cannot be the employee themselves (self-booking).
+                // "Any employee" mode: skip the employee who is also the customer,
+                // so an employee booking as a customer is never assigned to themselves.
                 if (candidate.getUser().getId().equals(customerId)) {
                     continue;
                 }
